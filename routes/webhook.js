@@ -11,6 +11,7 @@ import * as readTracker from '../lib/readTracker.js';
 import * as sessionHealth from '../lib/sessionHealth.js';
 import * as loss from '../lib/lossMeter.js';
 import * as redis from '../lib/redis.js';
+import * as avatarAsk from '../lib/avatarAsk.js';
 
 const router = express.Router();
 
@@ -27,8 +28,6 @@ const invalidateGroupCache = (session, payload) => {
     .then(() => log.info(`[GROUP-CACHE] xoa cache nhom cua ${session} sau su kien ${kind}`))
     .catch((err) => log.error('Xoa cache nhom loi:', err.message));
 };
-let processed = 0;
-
 const forwardMessage = async (payload) => {
   try {
     await axios.post(config.forwardWebhookUrl, payload, { timeout: 15000 });
@@ -40,12 +39,18 @@ const forwardMessage = async (payload) => {
   }
 };
 
-const resolveSenderId = async (participant, session) => {
+const bareNumber = (jid) => String(jid).split('@')[0].split(':')[0];
+
+const resolveSenderId = async (participant, session, payload) => {
   if (!participant) return null;
   if (!participant.includes('lid')) return participant.split('@')[0];
 
+  const alt = payload?._data?.Info?.SenderAlt;
+  if (alt && String(alt).includes('@s.whatsapp.net')) return bareNumber(alt);
+
   const info = await waha.getContactInfo(participant, session);
-  return info.status ? info.data.pn.split('@')[0] : null;
+  const pn = info.status ? info.data?.pn : null;
+  return pn ? bareNumber(pn) : null;
 };
 
 const AZURE_HOSTS = ['blob.core.windows.net', 'azurefd.net'];
@@ -67,7 +72,6 @@ const resolveImage = async (payload, session) => {
 };
 
 const handleMessage = async (session, payload) => {
-  processed += 1;
   await Promise.all([
     stats.incrementMessageCount(session),
     watchdog.markMessageReceived(),
@@ -84,7 +88,7 @@ const handleMessage = async (session, payload) => {
     return;
   }
 
-  const senderId = await resolveSenderId(payload.participant, session);
+  const senderId = await resolveSenderId(payload.participant, session, payload);
   if (!senderId) {
     // Không tra được @lid ra số thật thì tin bị bỏ hẳn, mà WAHA đã nhận 200
     // nên không có lần gửi lại nào. Trước đây nhánh này không để lại dấu vết.
@@ -101,14 +105,18 @@ const handleMessage = async (session, payload) => {
     return;
   }
 
+  avatarAsk.ask(senderId, session, payload._data.Info.PushName || '');
+
   const image = await resolveImage(payload, session);
 
-  log.event(`Tin nhắn #${processed} · group ${groupId} · session ${session}`);
+  // Truoc day gan cung chuoi rong nen moi tin day sang ClickHouse deu mat ten nhom.
+  // Cache groupsInfo do queue_api/scripts/dbScanner nap, co san truong Name.
+  const groupInfo = await redis.getJson(`groupsInfo:${groupId}`);
 
   const sent = await forwardMessage({
     msg_id: payload.id,
     message: payload.body || '',
-    groupName: '',
+    groupName: groupInfo?.name || groupInfo?.Name || '',
     senderName: payload._data.Info.PushName || senderId,
     senderPhone: senderId,
     time: new Date().toISOString(),
