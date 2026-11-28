@@ -46,7 +46,7 @@ export default {
   forwardWebhookUrl: process.env.FORWARD_WEBHOOK_URL || 'http://localhost:5200/webhook',
 
   rule: {
-    apiUrl: process.env.RULE_API_URL || 'https://test.gobbay.online/v1/api',
+    apiUrl: process.env.RULE_API_URL || 'http://127.0.0.1:2999/v1/api',
     token: process.env.RULE_API_TOKEN || '',
     cacheTtl: num('RULE_CACHE_TTL', 300),
     minMembers: num('MIN_GROUP_MEMBERS', 100),
